@@ -1,5 +1,7 @@
 package io.github.sbracely;
 
+import com.ibm.icu.text.RuleBasedNumberFormat;
+import com.ibm.icu.util.ULocale;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
@@ -50,6 +52,8 @@ public final class CldrSlicer {
         }
     };
     private final Map<String, String> parents = new HashMap<>();
+    private final List<String> haniDays;
+    private final Map<String, int[]> numericDigits = new HashMap<>();
 
     public CldrSlicer(Path commonDirectory) throws IOException {
         this.commonDirectory = Objects.requireNonNull(commonDirectory, "commonDirectory");
@@ -63,6 +67,36 @@ public final class CldrSlicer {
                     parents.put(locale, parent.getAttribute("parent"));
                 }
             }
+        }
+        Document numbering = read("supplemental/numberingSystems.xml");
+        NodeList systems = nodes(numbering, "/supplementalData/numberingSystems"
+                + "/numberingSystem[@type='numeric']");
+        for (int i = 0; i < systems.getLength(); i++) {
+            Element system = (Element) systems.item(i);
+            int[] digits = system.getAttribute("digits").codePoints().toArray();
+            if (digits.length != 10) {
+                throw new IOException("Invalid CLDR digits for " + system.getAttribute("id"));
+            }
+            numericDigits.put(system.getAttribute("id"), digits);
+        }
+        Node system = node(numbering, "/supplementalData/numberingSystems"
+                + "/numberingSystem[@id='hanidays'][@type='algorithmic']"
+                + "[@rules='zh/SpelloutRules/spellout-numbering-days']");
+        if (system == null) {
+            throw new IOException("Unsupported CLDR hanidays numbering system");
+        }
+        Node rules = node(read("rbnf/zh.xml"),
+                "/ldml/rbnf/rulesetGrouping[@type='SpelloutRules']/rbnfRules");
+        if (rules == null) {
+            throw new IOException("Missing CLDR hanidays rules");
+        }
+        try {
+            RuleBasedNumberFormat format = new RuleBasedNumberFormat(rules.getTextContent(), ULocale.CHINESE);
+            format.setDefaultRuleSet("%spellout-numbering-days");
+            haniDays = java.util.stream.IntStream.rangeClosed(1, 30)
+                    .mapToObj(format::format).toList();
+        } catch (IllegalArgumentException e) {
+            throw new IOException("Invalid CLDR hanidays rules", e);
         }
     }
 
@@ -144,6 +178,16 @@ public final class CldrSlicer {
         values.put("name", calendarName == null ? "chinese" : calendarName);
         values.put("era.1", require(locale,
                 "/ldml/dates/calendars/calendar[@type='gregorian']/eras/eraAbbr/era[@type='1']"));
+        String yearMonthDayPattern = require(locale,
+                CALENDARS + "[@type='chinese']/dateTimeFormats/availableFormats"
+                        + "/dateFormatItem[@id='UMd'][not(@alt)]");
+        values.put("date.pattern.UMd", yearMonthDayPattern);
+        values.put("date.pattern.zodiacUMd",
+                replacePatternField(yearMonthDayPattern, 'U', "{zodiac}"));
+        List<String> days = days(locale);
+        for (int day = 1; day <= days.size(); day++) {
+            values.put("day." + day, days.get(day - 1));
+        }
         for (int month = 1; month <= 12; month++) {
             values.put("month." + month, require(locale,
                     CALENDARS + "[@type='chinese']/months"
@@ -174,6 +218,73 @@ public final class CldrSlicer {
         return values;
     }
 
+    private static String replacePatternField(String pattern, char field, String replacement)
+            throws IOException {
+        StringBuilder result = new StringBuilder(pattern.length() + replacement.length());
+        boolean quoted = false;
+        boolean replaced = false;
+        for (int i = 0; i < pattern.length(); i++) {
+            char current = pattern.charAt(i);
+            if (current == '\'') {
+                result.append(current);
+                if (i + 1 < pattern.length() && pattern.charAt(i + 1) == '\'') {
+                    result.append(pattern.charAt(++i));
+                } else {
+                    quoted = !quoted;
+                }
+            } else if (!quoted && current == field) {
+                while (i + 1 < pattern.length() && pattern.charAt(i + 1) == field) {
+                    i++;
+                }
+                result.append(replacement);
+                replaced = true;
+            } else {
+                result.append(current);
+            }
+        }
+        if (!replaced) {
+            throw new IOException("CLDR date pattern has no " + field + " field: " + pattern);
+        }
+        return result.toString();
+    }
+
+    private List<String> days(String locale) throws IOException {
+        String path = CALENDARS + "[@type='chinese']/dateFormats"
+                + "/dateFormatLength[@type='long']/dateFormat/pattern";
+        Node pattern = resolveNode(locale, locale, path, new HashSet<>());
+        if (!(pattern instanceof Element element)) {
+            throw new IOException("Missing CLDR long date pattern for " + locale);
+        }
+        String system = element.getAttribute("numbers");
+        if (system.contains("=")) {
+            String daySystem = "";
+            for (String part : system.split("\\s+")) {
+                if (part.startsWith("d=")) {
+                    daySystem = part.substring(2);
+                    break;
+                }
+            }
+            system = daySystem;
+        }
+        if (system.isEmpty()) {
+            system = require(locale, "/ldml/numbers/defaultNumberingSystem");
+        }
+        if (system.equals("hanidays")) {
+            return haniDays;
+        }
+        int[] digits = numericDigits.get(system);
+        if (digits == null) {
+            throw new IOException("Unsupported CLDR day numbering system for " + locale + ": " + system);
+        }
+        return java.util.stream.IntStream.rangeClosed(1, 30).mapToObj(day -> {
+            StringBuilder result = new StringBuilder();
+            for (char digit : Integer.toString(day).toCharArray()) {
+                result.appendCodePoint(digits[digit - '0']);
+            }
+            return result.toString();
+        }).toList();
+    }
+
     public static String normalizeLocale(String locale) {
         String normalized = locale.replace('-', '_');
         if (!normalized.matches("[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*")) {
@@ -192,6 +303,12 @@ public final class CldrSlicer {
 
     private String resolve(String requested, String locale, String path, Set<String> visited)
             throws IOException {
+        Node value = resolveNode(requested, locale, path, visited);
+        return value == null ? null : value.getTextContent().trim();
+    }
+
+    private Node resolveNode(String requested, String locale, String path, Set<String> visited)
+            throws IOException {
         if (!visited.add(requested + ":" + locale + ":" + path)) {
             throw new IOException("CLDR inheritance/alias cycle for " + locale + ": " + path);
         }
@@ -203,7 +320,7 @@ public final class CldrSlicer {
                 throw new IOException("CLDR explicitly blocks inheritance for " + locale + ": " + path);
             }
             if (!text.isEmpty() && !text.equals("\u2191\u2191\u2191")) {
-                return text;
+                return value;
             }
         }
         // An alias can redirect an entire subtree, not just an individual value.
@@ -217,7 +334,7 @@ public final class CldrSlicer {
                 if (target == null) {
                     throw new IOException("Invalid CLDR alias in " + locale + ": " + prefix);
                 }
-                return resolve(targetLocale, targetLocale,
+                return resolveNode(targetLocale, targetLocale,
                         absolutePath(target) + path.substring(prefix.length()), visited);
             }
             prefix = prefix.substring(0, prefix.lastIndexOf('/'));
@@ -230,7 +347,7 @@ public final class CldrSlicer {
             int separator = locale.lastIndexOf('_');
             parent = separator < 0 ? "root" : locale.substring(0, separator);
         }
-        return resolve(requested, parent, path, visited);
+        return resolveNode(requested, parent, path, visited);
     }
 
     private static String absolutePath(Node node) {

@@ -9,8 +9,8 @@
 在项目根目录运行，或在 IDEA 中运行 `io.github.sbracely.Main`：
 
 ```powershell
-mvn compile
-java -cp .\target\classes io.github.sbracely.Main
+mvn compile dependency:copy-dependencies
+java -cp ".\target\classes;.\target\dependency\*" io.github.sbracely.Main
 ```
 
 可通过 `--cldr-dir <common目录>` 和 `--output <输出目录>` 指定路径。
@@ -27,6 +27,18 @@ ResourceBundle bundle = ResourceBundle.getBundle("chinese-calendar", Locale.CHIN
 String month = bundle.getString("month.1");
 ```
 
-属性：`name`、`era.1`、`month.1`～`12`、
+属性：`name`、`era.1`、`date.pattern.UMd`、`date.pattern.zodiacUMd`、
+`day.1`～`30`、`month.1`～`12`、
 `month.leapPattern`、`solarTerm.1`～`24`、`sexagenary.1`～`60`、
 `zodiac.1`～`12`。
+
+`date.pattern.UMd` 是 CLDR 日期格式模式，不包含历法名称。中文中可在格式化结果前加
+`name`，并将模式中的日使用 `day.*`，例如“农历乙未年正月初一”。
+`day.*` 根据该语言农历 long 格式的编号配置生成：有指定编号系统时使用该系统，
+否则使用该语言的默认数字系统。UMd 本身没有指定这些日名，这是一种自定义组合；
+`day.*` 不包含日期字段的补零，使用时仍需处理模式中的字段宽度。
+其他语言不能假定历法名称直接位于日期之前。
+
+`date.pattern.zodiacUMd` 是应用使用的自定义模式：它从本地化 `UMd` 模式派生，
+将干支年字段 `U` 替换为 `{zodiac}`。格式化前需将该 token 替换为对应生肖名称；
+此 token 不是 CLDR 日期模式字段。

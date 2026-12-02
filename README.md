@@ -28,6 +28,7 @@ String month = bundle.getString("month.1");
 ```
 
 属性：`name`、`era.1`、`date.pattern.UMd`、`date.pattern.zodiacUMd`、
+`date.pattern.sexagenaryDayUMd`、
 `day.1`～`30`、`month.1`～`12`、
 `month.leapPattern`、`solarTerm.1`～`24`、`sexagenary.1`～`60`、
 `zodiac.1`～`12`。
@@ -42,3 +43,7 @@ String month = bundle.getString("month.1");
 `date.pattern.zodiacUMd` 是应用使用的自定义模式：它从本地化 `UMd` 模式派生，
 将干支年字段 `U` 替换为 `{zodiac}`。格式化前需将该 token 替换为对应生肖名称；
 此 token 不是 CLDR 日期模式字段。
+
+`date.pattern.sexagenaryDayUMd` 同样是自定义模式：它将 `UMd` 中的日字段替换为
+`{sexagenaryDay}`，并保留该语言 `d` 格式中的文字。应用可将 token 替换为
+`sexagenary.1`～`sexagenary.60` 中对应的日干支名称。

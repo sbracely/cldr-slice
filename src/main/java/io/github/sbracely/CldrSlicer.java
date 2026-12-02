@@ -184,6 +184,17 @@ public final class CldrSlicer {
         values.put("date.pattern.UMd", yearMonthDayPattern);
         values.put("date.pattern.zodiacUMd",
                 replacePatternField(yearMonthDayPattern, 'U', "{zodiac}"));
+        String dayPattern = require(locale,
+                CALENDARS + "[@type='chinese']/dateTimeFormats/availableFormats"
+                        + "/dateFormatItem[@id='d'][not(@alt)]");
+        String daySuffix = patternSuffix(dayPattern, 'd');
+        String dayValue = "{sexagenaryDay}";
+        if (!daySuffix.isEmpty()
+                && !patternSuffix(yearMonthDayPattern, 'd').startsWith(daySuffix)) {
+            dayValue += daySuffix;
+        }
+        values.put("date.pattern.sexagenaryDayUMd",
+                replacePatternField(yearMonthDayPattern, 'd', dayValue));
         List<String> days = days(locale);
         for (int day = 1; day <= days.size(); day++) {
             values.put("day." + day, days.get(day - 1));
@@ -246,6 +257,34 @@ public final class CldrSlicer {
             throw new IOException("CLDR date pattern has no " + field + " field: " + pattern);
         }
         return result.toString();
+    }
+
+    private static String patternSuffix(String pattern, char field) throws IOException {
+        boolean quoted = false;
+        int fieldEnd = -1;
+        for (int i = 0; i < pattern.length(); i++) {
+            char current = pattern.charAt(i);
+            if (current == '\'') {
+                if (i + 1 < pattern.length() && pattern.charAt(i + 1) == '\'') {
+                    i++;
+                } else {
+                    quoted = !quoted;
+                }
+            } else if (!quoted && current == field) {
+                while (i + 1 < pattern.length() && pattern.charAt(i + 1) == field) {
+                    i++;
+                }
+                fieldEnd = i + 1;
+            } else if (!quoted && fieldEnd >= 0
+                    && (current >= 'A' && current <= 'Z'
+                    || current >= 'a' && current <= 'z')) {
+                return "";
+            }
+        }
+        if (fieldEnd < 0) {
+            throw new IOException("CLDR date pattern has no " + field + " field: " + pattern);
+        }
+        return pattern.substring(fieldEnd);
     }
 
     private List<String> days(String locale) throws IOException {

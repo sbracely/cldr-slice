@@ -26,16 +26,12 @@ import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.ResourceBundle;
 import java.util.Set;
 
 public final class CldrSlicer {
     static final String BUNDLE_NAME = "chinese-calendar";
-    static final String GENERATED_HEADER =
-            "# Generated from Unicode CLDR; see the source distribution LICENSE.";
     private static final String CALENDARS = "/ldml/dates/calendars/calendar";
     private final Path commonDirectory;
     private final XPath xpath = XPathFactory.newInstance().newXPath();
@@ -101,70 +97,19 @@ public final class CldrSlicer {
     }
 
     public Map<String, Map<String, String>> sliceAll() throws IOException {
-        Map<String, String> root = slice("root");
-        Map<String, Map<String, String>> resolved = new LinkedHashMap<>();
-        resolved.put("root", root);
-        List<String> locales;
-        try (var files = Files.list(commonDirectory.resolve("main"))) {
-            locales = files.filter(Files::isRegularFile)
-                    .map(file -> file.getFileName().toString())
-                    .filter(name -> name.endsWith(".xml") && !name.equals("root.xml"))
-                    .map(name -> name.substring(0, name.length() - ".xml".length()))
-                    .sorted()
-                    .toList();
-        }
-        ResourceBundle.Control control = ResourceBundle.Control.getControl(
-                ResourceBundle.Control.FORMAT_PROPERTIES);
-        Map<String, String> bundleLocales = new HashMap<>();
-        bundleLocales.put(BUNDLE_NAME, "root");
-        Map<String, Set<String>> overrides = new HashMap<>();
-        for (String locale : locales) {
-            String bundleName = control.toBundleName(BUNDLE_NAME, javaLocale(locale));
-            if (bundleLocales.putIfAbsent(bundleName, locale) != null) {
-                throw new IOException("Multiple CLDR locales map to the same Java bundle: " + bundleName);
-            }
-            resolved.put(locale, slice(locale));
-            overrides.put(locale, new HashSet<>());
-        }
-        // Candidate chains can differ for script/region combinations, so check every chain.
-        for (String locale : locales) {
-            String child = null;
-            for (Locale candidate : control.getCandidateLocales(BUNDLE_NAME, javaLocale(locale))) {
-                String parent = bundleLocales.get(control.toBundleName(BUNDLE_NAME, candidate));
-                if (parent == null) {
-                    continue;
-                }
-                if (child != null) {
-                    Map<String, String> childValues = resolved.get(child);
-                    Map<String, String> parentValues = resolved.get(parent);
-                    for (String key : root.keySet()) {
-                        if (childValues.get(key).equals(root.get(key))
-                                && !childValues.get(key).equals(parentValues.get(key))) {
-                            overrides.get(child).add(key);
-                        }
-                    }
-                }
-                child = parent;
+        Map<String, String> simplified = slice("zh");
+        Map<String, String> traditional = slice("zh_Hant");
+        Map<String, String> differences = new LinkedHashMap<>();
+        for (var entry : traditional.entrySet()) {
+            if (!Objects.equals(entry.getValue(), simplified.get(entry.getKey()))) {
+                differences.put(entry.getKey(), entry.getValue());
             }
         }
         Map<String, Map<String, String>> slices = new LinkedHashMap<>();
-        slices.put("root", root);
-        for (String locale : locales) {
-            Map<String, String> differences = new LinkedHashMap<>();
-            resolved.get(locale).forEach((key, value) -> {
-                if (!value.equals(root.get(key)) || overrides.get(locale).contains(key)) {
-                    differences.put(key, value);
-                }
-            });
-            String bundleName = control.toBundleName(BUNDLE_NAME, javaLocale(locale));
-            // Even an empty bundle prevents fallback to the JVM's default locale.
-            slices.put(bundleName.substring((BUNDLE_NAME + "_").length()), differences);
-        }
+        slices.put("root", simplified);
+        slices.put("zh", Map.of());
+        slices.put("zh_Hant", differences);
         return slices;
-    }
-
-    private static Locale javaLocale(String locale) {
-        return new Locale.Builder().setLanguageTag(locale.replace('_', '-')).build();
     }
 
     public Map<String, String> slice(String locale) throws IOException {
@@ -178,24 +123,15 @@ public final class CldrSlicer {
         values.put("name", calendarName == null ? "chinese" : calendarName);
         values.put("era.1", require(locale,
                 "/ldml/dates/calendars/calendar[@type='gregorian']/eras/eraAbbr/era[@type='1']"));
-        String yearMonthDayPattern = require(locale,
-                CALENDARS + "[@type='chinese']/dateTimeFormats/availableFormats"
-                        + "/dateFormatItem[@id='UMd'][not(@alt)]");
-        values.put("date.pattern.UMd", yearMonthDayPattern);
-        values.put("date.pattern.zodiacUMd",
-                replacePatternField(yearMonthDayPattern, 'U', "{zodiac}"));
-        String dayPattern = require(locale,
-                CALENDARS + "[@type='chinese']/dateTimeFormats/availableFormats"
-                        + "/dateFormatItem[@id='d'][not(@alt)]");
-        String daySuffix = patternSuffix(dayPattern, 'd');
-        String dayValue = "{sexagenaryDay}";
-        if (!daySuffix.isEmpty()
-                && !patternSuffix(yearMonthDayPattern, 'd').startsWith(daySuffix)) {
-            dayValue += daySuffix;
+        String path = CALENDARS + "[@type='chinese']/dateFormats"
+                + "/dateFormatLength[@type='long']/dateFormat/pattern";
+        Node pattern = resolveNode(locale, locale, path, new HashSet<>());
+        if (!(pattern instanceof Element element)) {
+            throw new IOException("Missing CLDR long date pattern for " + locale);
         }
-        values.put("date.pattern.sexagenaryDayUMd",
-                replacePatternField(yearMonthDayPattern, 'd', dayValue));
-        List<String> days = days(locale);
+        String numbers = element.getAttribute("numbers");
+        String defaultSystem = require(locale, "/ldml/numbers/defaultNumberingSystem");
+        List<String> days = days(locale, numbers, defaultSystem);
         for (int day = 1; day <= days.size(); day++) {
             values.put("day." + day, days.get(day - 1));
         }
@@ -229,72 +165,8 @@ public final class CldrSlicer {
         return values;
     }
 
-    private static String replacePatternField(String pattern, char field, String replacement)
-            throws IOException {
-        StringBuilder result = new StringBuilder(pattern.length() + replacement.length());
-        boolean quoted = false;
-        boolean replaced = false;
-        for (int i = 0; i < pattern.length(); i++) {
-            char current = pattern.charAt(i);
-            if (current == '\'') {
-                result.append(current);
-                if (i + 1 < pattern.length() && pattern.charAt(i + 1) == '\'') {
-                    result.append(pattern.charAt(++i));
-                } else {
-                    quoted = !quoted;
-                }
-            } else if (!quoted && current == field) {
-                while (i + 1 < pattern.length() && pattern.charAt(i + 1) == field) {
-                    i++;
-                }
-                result.append(replacement);
-                replaced = true;
-            } else {
-                result.append(current);
-            }
-        }
-        if (!replaced) {
-            throw new IOException("CLDR date pattern has no " + field + " field: " + pattern);
-        }
-        return result.toString();
-    }
-
-    private static String patternSuffix(String pattern, char field) throws IOException {
-        boolean quoted = false;
-        int fieldEnd = -1;
-        for (int i = 0; i < pattern.length(); i++) {
-            char current = pattern.charAt(i);
-            if (current == '\'') {
-                if (i + 1 < pattern.length() && pattern.charAt(i + 1) == '\'') {
-                    i++;
-                } else {
-                    quoted = !quoted;
-                }
-            } else if (!quoted && current == field) {
-                while (i + 1 < pattern.length() && pattern.charAt(i + 1) == field) {
-                    i++;
-                }
-                fieldEnd = i + 1;
-            } else if (!quoted && fieldEnd >= 0
-                    && (current >= 'A' && current <= 'Z'
-                    || current >= 'a' && current <= 'z')) {
-                return "";
-            }
-        }
-        if (fieldEnd < 0) {
-            throw new IOException("CLDR date pattern has no " + field + " field: " + pattern);
-        }
-        return pattern.substring(fieldEnd);
-    }
-
-    private List<String> days(String locale) throws IOException {
-        String path = CALENDARS + "[@type='chinese']/dateFormats"
-                + "/dateFormatLength[@type='long']/dateFormat/pattern";
-        Node pattern = resolveNode(locale, locale, path, new HashSet<>());
-        if (!(pattern instanceof Element element)) {
-            throw new IOException("Missing CLDR long date pattern for " + locale);
-        }
-        String system = element.getAttribute("numbers");
+    private List<String> days(String locale, String numbers, String defaultSystem) throws IOException {
+        String system = numbers;
         if (system.contains("=")) {
             String daySystem = "";
             for (String part : system.split("\\s+")) {
@@ -306,7 +178,7 @@ public final class CldrSlicer {
             system = daySystem;
         }
         if (system.isEmpty()) {
-            system = require(locale, "/ldml/numbers/defaultNumberingSystem");
+            system = defaultSystem;
         }
         if (system.equals("hanidays")) {
             return haniDays;

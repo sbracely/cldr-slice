@@ -9,6 +9,9 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 public class Main {
+    static final String LEGACY_GENERATED_HEADER =
+            "# Generated from Unicode CLDR; see the source distribution LICENSE.";
+
     public static void main(String[] args) {
         int status = run(args);
         if (status != 0) {
@@ -27,7 +30,7 @@ public class Main {
                             + "[--cldr-dir <common-directory>] "
                             + "[--output <directory>]");
                     System.out.println("Defaults: --cldr-dir " + source
-                            + "; output properties. All locales are scanned. Paths are relative to "
+                            + "; output properties. Generates Simplified and Traditional Chinese. Paths are relative to "
                             + "the current working directory. CLDR data is read from external files.");
                     return 0;
                 }
@@ -54,8 +57,8 @@ public class Main {
             Files.write(output.resolve("LICENSE"), licenseContents);
             removeObsoleteGeneratedFiles(output, slices);
             System.out.println("Generated " + output.resolve(fileName("root")) + " ("
-                    + slices.get("root").size() + " entries) and " + (slices.size() - 1)
-                    + " ResourceBundle locale files (root differences and required fallback overrides).");
+                    + slices.get("root").size() + " entries) and "
+                    + (slices.size() - 1) + " Chinese locale bundles.");
             return 0;
         } catch (IOException | IllegalArgumentException e) {
             System.err.println("CLDR slice failed: " + e.getMessage());
@@ -80,7 +83,7 @@ public class Main {
                     continue;
                 }
                 try (var reader = Files.newBufferedReader(file)) {
-                    if (!CldrSlicer.GENERATED_HEADER.equals(reader.readLine())) {
+                    if (!LEGACY_GENERATED_HEADER.equals(reader.readLine())) {
                         continue;
                     }
                 }
